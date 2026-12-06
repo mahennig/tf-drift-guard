@@ -88,7 +88,13 @@ fi
 if [[ -f "$repo_root/drift_guard/__main__.py" ]]; then
   echo "== 5. Einstufung"
   (cd "$repo_root" && "$python" -m drift_guard classify \
-    --plan "$work/drift/plan.json" --stack e2e-aws-moto)
+    --plan "$work/drift/plan.json" --stack e2e-aws-moto --source drift \
+    --output "$work/drift/drift-report.json")
+  # Gelockerter Public-Access-Block muss als high eingestuft werden.
+  severity="$(jq -r .max_severity "$work/drift/drift-report.json")"
+  [[ "$severity" == "high" ]] || fail "max_severity: erwartet high, gefunden $severity"
+  jq -r '.findings[] | "  \(.severity)\t\(.address)"' "$work/drift/drift-report.json"
+  [[ -n "${E2E_ARTIFACT_DIR:-}" ]] && cp "$work/drift/drift-report.json" "$E2E_ARTIFACT_DIR/aws-moto-drift-report.json"
 fi
 
 echo "OK: Drift erkannt in:"

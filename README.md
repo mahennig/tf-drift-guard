@@ -75,8 +75,8 @@ flowchart LR
 | Beispiel-Stacks | `examples/aws`, `examples/azure` | dieser PR |
 | Cron-Beispiel | `.github/workflows/drift-schedule.yml` | dieser PR |
 | Tests ohne Cloud | `tests/e2e/aws-moto` | dieser PR |
-| Einstufung, Report, Issues | `drift_guard/`, `.github/actions/classify` | separater PR |
-| Self-Healing | `drift_guard/remediation/` | separater PR |
+| Einstufung, Report, Issues | `drift_guard/`, `.github/actions/classify` | PR #3, siehe `docs/severity.md` |
+| Self-Healing | `drift_guard/remediation/`, `drift-remediate.yml` | PR #2, siehe `docs/self-healing.md` |
 
 Ohne die Einstufung läuft der Workflow trotzdem: Er meldet Drift dann ohne Schweregrad
 (`max-severity: unknown`) und legt kein Issue an.
@@ -167,11 +167,12 @@ Der Test:
 2. prüft, dass direkt danach **kein** Drift gemeldet wird
 3. ändert per boto3 Tags, Public-Access-Block und einen SSM-Parameter, wie ein Mensch in der Konsole
 4. prüft, dass genau diese drei Ressourcen als Drift erkannt werden
+5. stuft sie ein und erwartet `high` (Public-Access-Block), `medium` (SSM), `low` (Tags)
 
 Er nutzt dasselbe `scripts/detect-drift.sh` wie der Workflow, testet also den echten Pfad.
 
 Für Azure gibt es keinen brauchbaren ARM-Emulator. Dort decken Unit-Tests mit
-Fixture-Plan-JSONs die Auswertung ab (kommen mit der Einstufung). `terraform validate`
+Fixture-Plan-JSONs die Auswertung ab (`tests/test_classify.py`, `tests/remediation/`). `terraform validate`
 prüft den Azure-Stack syntaktisch.
 
 CI (`.github/workflows/ci.yml`) führt bei jedem PR aus: `terraform fmt`, `terraform validate`,

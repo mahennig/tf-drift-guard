@@ -214,6 +214,8 @@ jobs:
           plan-json: ${{ steps.plan.outputs.plan-json }}
           stack-name: ${{ steps.meta.outputs.stack }}
           github-issue: ${{ inputs.create-issue }}
+          # Refresh-only-Plan: Drift steht in resource_drift, nicht in resource_changes.
+          source: drift
           output: ${{ runner.temp }}/drift-out/drift-report.json
 
       - name: Zusammenfassung
