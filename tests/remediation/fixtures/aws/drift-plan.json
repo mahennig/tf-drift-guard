@@ -1,0 +1,31 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.9.8",
+  "resource_drift": [
+    {
+      "address": "aws_s3_bucket.logs",
+      "mode": "managed",
+      "type": "aws_s3_bucket",
+      "name": "logs",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["update"],
+        "before": {"bucket": "acme-logs", "id": "acme-logs", "tags": {"env": "prod", "team": "platform"}, "tags_all": {"env": "prod", "team": "platform", "managed_by": "terraform"}},
+        "after":  {"bucket": "acme-logs", "id": "acme-logs", "tags": {"env": "prod", "team": "platform", "cost-center": "4711"}, "tags_all": {"env": "prod", "team": "platform", "managed_by": "terraform", "cost-center": "4711"}}
+      }
+    },
+    {
+      "address": "aws_security_group.web",
+      "mode": "managed",
+      "type": "aws_security_group",
+      "name": "web",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["update"],
+        "before": {"name": "web", "ingress": [{"from_port": 443, "to_port": 443, "protocol": "tcp", "cidr_blocks": ["0.0.0.0/0"]}]},
+        "after":  {"name": "web", "ingress": [{"from_port": 443, "to_port": 443, "protocol": "tcp", "cidr_blocks": ["0.0.0.0/0"]}, {"from_port": 22, "to_port": 22, "protocol": "tcp", "cidr_blocks": ["0.0.0.0/0"]}]}
+      }
+    }
+  ],
+  "resource_changes": []
+}

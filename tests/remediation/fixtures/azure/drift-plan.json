@@ -1,0 +1,39 @@
+{
+  "format_version": "1.2",
+  "resource_drift": [
+    {
+      "address": "azurerm_storage_account.main",
+      "mode": "managed",
+      "type": "azurerm_storage_account",
+      "name": "main",
+      "provider_name": "registry.terraform.io/hashicorp/azurerm",
+      "change": {
+        "actions": ["update"],
+        "before": {"name": "stappprod", "account_replication_type": "LRS", "min_tls_version": "TLS1_2", "location": "westeurope", "tags": {"env": "prod"}},
+        "after":  {"name": "stappprod", "account_replication_type": "GRS", "min_tls_version": "TLS1_2", "location": "westeurope", "tags": {"env": "prod", "owner": "team \"blue\""}}
+      }
+    },
+    {
+      "address": "azurerm_storage_account.logs[\"a\"]",
+      "mode": "managed",
+      "type": "azurerm_storage_account",
+      "name": "logs",
+      "index": "a",
+      "provider_name": "registry.terraform.io/hashicorp/azurerm",
+      "change": {
+        "actions": ["update"],
+        "before": {"account_tier": "Standard"},
+        "after":  {"account_tier": "Premium"}
+      }
+    },
+    {
+      "address": "azurerm_resource_group.main",
+      "mode": "managed",
+      "type": "azurerm_resource_group",
+      "name": "main",
+      "provider_name": "registry.terraform.io/hashicorp/azurerm",
+      "change": {"actions": ["no-op"], "before": {"name": "rg-app-prod"}, "after": {"name": "rg-app-prod"}}
+    }
+  ],
+  "resource_changes": []
+}

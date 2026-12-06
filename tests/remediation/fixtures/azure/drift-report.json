@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "stack": "dev-azure",
+  "drift": true,
+  "max_severity": "medium",
+  "findings": [
+    {"address": "azurerm_storage_account.main", "provider": "azurerm", "type": "azurerm_storage_account", "actions": ["update"], "severity": "medium", "changed_attributes": ["account_replication_type", "tags"]},
+    {"address": "azurerm_storage_account.logs[\"a\"]", "provider": "azurerm", "type": "azurerm_storage_account", "actions": ["update"], "severity": "low", "changed_attributes": ["account_tier"]}
+  ]
+}

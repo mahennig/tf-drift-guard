@@ -1,0 +1,78 @@
+# Applies the code state after a revert PR was merged.
+#
+# Caller per stack (marker file path is .drift-guard/revert/<stack>.json):
+#
+#   on:
+#     push:
+#       branches: [main]
+#       paths: [".drift-guard/revert/prod-aws.json"]
+#   jobs:
+#     apply:
+#       uses: ./.github/workflows/drift-revert-apply.yml
+#       with: { stack: prod-aws, workdir: infra/aws, cloud: aws, aws-role-arn: ..., aws-region: eu-central-1 }
+name: drift-revert-apply
+
+on:
+  workflow_call:
+    inputs:
+      stack: { type: string, required: true }
+      workdir: { type: string, required: true }
+      cloud: { type: string, required: true }
+      config: { type: string, default: .drift-guard.json }
+      environment: { type: string, default: drift-remediation, description: "GitHub environment, add required reviewers for a second approval" }
+      terraform-version: { type: string, default: "1.9.8" }
+      aws-role-arn: { type: string, default: "" }
+      aws-region: { type: string, default: "eu-central-1" }
+      azure-client-id: { type: string, default: "" }
+      azure-tenant-id: { type: string, default: "" }
+      azure-subscription-id: { type: string, default: "" }
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    concurrency: terraform-${{ inputs.stack }}
+    env:
+      ARM_USE_OIDC: ${{ inputs.cloud == 'azure' && 'true' || '' }}
+      ARM_CLIENT_ID: ${{ inputs.azure-client-id }}
+      ARM_TENANT_ID: ${{ inputs.azure-tenant-id }}
+      ARM_SUBSCRIPTION_ID: ${{ inputs.azure-subscription-id }}
+      TF_IN_AUTOMATION: "1"
+      PYTHONPATH: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - uses: hashicorp/setup-terraform@v3
+        with: { terraform_version: "${{ inputs.terraform-version }}", terraform_wrapper: false }
+      - if: inputs.cloud == 'aws'
+        uses: aws-actions/configure-aws-credentials@v4
+        with: { role-to-assume: "${{ inputs.aws-role-arn }}", aws-region: "${{ inputs.aws-region }}" }
+
+      - id: marker
+        run: |
+          STACK='${{ inputs.stack }}'
+          SAFE=$(printf '%s' "$STACK" | tr -c 'A-Za-z0-9_-' '_')
+          echo "path=$GITHUB_WORKSPACE/.drift-guard/revert/$SAFE.json" >> "$GITHUB_OUTPUT"
+
+      - name: Targeted plan
+        working-directory: ${{ inputs.workdir }}
+        run: |
+          terraform init -input=false
+          mapfile -t TARGETS < <(python -m drift_guard.remediation targets --marker "${{ steps.marker.outputs.path }}")
+          terraform plan -input=false -lock-timeout=5m -out=revert.tfplan "${TARGETS[@]}"
+          terraform show -json revert.tfplan > "$RUNNER_TEMP/revert-plan.json"
+
+      - id: verify
+        run: |
+          python -m drift_guard.remediation verify --plan "$RUNNER_TEMP/revert-plan.json" \
+            --marker "${{ steps.marker.outputs.path }}" --config "${{ inputs.config }}"
+
+      - name: Apply reviewed plan
+        if: steps.verify.outputs.has-changes == 'true'
+        working-directory: ${{ inputs.workdir }}
+        run: terraform apply -input=false -lock-timeout=5m revert.tfplan
