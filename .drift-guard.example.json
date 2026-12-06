@@ -1,0 +1,12 @@
+{
+  "remediation": {
+    "default_mode": "revert",
+    "auto_apply": { "enabled": false },
+    "revert": { "max_marker_age_hours": 72 },
+    "stacks": {
+      "prod-aws": { "mode": "revert" },
+      "prod-azure": { "mode": "accept" },
+      "dev-aws": { "mode": "revert", "auto_apply": { "enabled": true } }
+    }
+  }
+}
