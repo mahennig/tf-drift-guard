@@ -1,0 +1,260 @@
+name: drift-detect
+
+# Wiederverwendbarer Workflow: prüft einen Terraform-Stack auf Drift.
+#
+# Ablauf:
+#   1. Repo des Aufrufers und das drift-guard-Tool auschecken
+#   2. Cloud-Login per OIDC (keine gespeicherten Secrets)
+#   3. terraform plan -refresh-only -detailed-exitcode
+#   4. Plan als JSON auswerten, Schweregrad einstufen, Issue pflegen
+#   5. Plan, Plan-JSON und Report als Artefakt ablegen
+#
+# Der Aufrufer muss mindestens diese Rechte vergeben:
+#   permissions:
+#     contents: read
+#     id-token: write   # OIDC
+#     issues: write     # nur wenn create-issue: true
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: Verzeichnis des Terraform-Stacks im Repo des Aufrufers.
+        type: string
+        required: true
+      stack-name:
+        description: Anzeigename des Stacks (Issue-Titel, Artefaktname). Default ist working-directory.
+        type: string
+        default: ""
+      cloud:
+        description: "aws, azure oder none (none = keine Anmeldung, z. B. für Tests)."
+        type: string
+        required: true
+      terraform-version:
+        description: Terraform-Version oder Versionsbereich für hashicorp/setup-terraform.
+        type: string
+        default: "~1.17.0"
+      backend-config-file:
+        description: Optional. Datei für `terraform init -backend-config`, relativ zu working-directory.
+        type: string
+        default: ""
+      var-file:
+        description: Optional. Datei für `terraform plan -var-file`, relativ zu working-directory.
+        type: string
+        default: ""
+      aws-role-arn:
+        description: IAM-Rolle, die per OIDC angenommen wird (cloud = aws).
+        type: string
+        default: ""
+      aws-region:
+        description: AWS-Region für den Login (cloud = aws).
+        type: string
+        default: eu-central-1
+      azure-client-id:
+        description: Client-ID der App-Registrierung oder Managed Identity mit Federated Credential (cloud = azure).
+        type: string
+        default: ""
+      azure-tenant-id:
+        description: Entra-Tenant-ID (cloud = azure).
+        type: string
+        default: ""
+      azure-subscription-id:
+        description: Ziel-Subscription (cloud = azure).
+        type: string
+        default: ""
+      create-issue:
+        description: Pro Stack ein GitHub-Issue anlegen, aktualisieren und bei Drift-Freiheit schließen.
+        type: boolean
+        default: true
+      fail-on-drift:
+        description: Job rot färben, wenn Drift gefunden wird.
+        type: boolean
+        default: false
+      upload-artifacts:
+        description: >-
+          Plan, Plan-JSON und Report als Artefakt hochladen. Achtung: Plan-Dateien
+          enthalten Attributwerte im Klartext, auch als sensitive markierte.
+          In öffentlichen Repos auf false setzen.
+        type: boolean
+        default: true
+      runs-on:
+        description: Runner-Label.
+        type: string
+        default: ubuntu-latest
+      tool-repository:
+        description: Repo, aus dem drift-guard (Skripte, Actions) geladen wird.
+        type: string
+        default: mahennig/tf-drift-guard
+      tool-ref:
+        description: Branch, Tag oder SHA von drift-guard. Für Produktion einen Tag oder SHA pinnen.
+        type: string
+        default: main
+    outputs:
+      drift-detected:
+        description: "true, wenn mindestens eine Ressource gedriftet ist."
+        value: ${{ jobs.detect.outputs.drift-detected }}
+      drift-count:
+        description: Anzahl gedrifteter Ressourcen.
+        value: ${{ jobs.detect.outputs.drift-count }}
+      max-severity:
+        description: "Höchster Schweregrad (none, low, medium, high) oder unknown, wenn keine Einstufung lief."
+        value: ${{ jobs.detect.outputs.max-severity }}
+      artifact-name:
+        description: Name des hochgeladenen Artefakts mit drift.tfplan, plan.json und drift-report.json.
+        value: ${{ jobs.detect.outputs.artifact-name }}
+
+permissions:
+  contents: read
+
+jobs:
+  detect:
+    name: drift (${{ inputs.stack-name || inputs.working-directory }})
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+    outputs:
+      drift-detected: ${{ steps.plan.outputs.drift-detected }}
+      drift-count: ${{ steps.plan.outputs.drift-count }}
+      max-severity: ${{ steps.classify.outputs.max-severity || 'unknown' }}
+      artifact-name: ${{ steps.meta.outputs.artifact-name }}
+    env:
+      TF_IN_AUTOMATION: "1"
+      TF_INPUT: "0"
+    steps:
+      - name: Eingaben prüfen
+        id: meta
+        shell: bash
+        env:
+          CLOUD: ${{ inputs.cloud }}
+          STACK: ${{ inputs.stack-name || inputs.working-directory }}
+          AWS_ROLE: ${{ inputs.aws-role-arn }}
+          AZ_CLIENT: ${{ inputs.azure-client-id }}
+          AZ_TENANT: ${{ inputs.azure-tenant-id }}
+          AZ_SUB: ${{ inputs.azure-subscription-id }}
+        run: |
+          case "$CLOUD" in
+            aws)   [[ -n "$AWS_ROLE" ]] || { echo "::error::cloud=aws braucht aws-role-arn"; exit 1; } ;;
+            azure) [[ -n "$AZ_CLIENT" && -n "$AZ_TENANT" && -n "$AZ_SUB" ]] \
+                     || { echo "::error::cloud=azure braucht azure-client-id, azure-tenant-id, azure-subscription-id"; exit 1; } ;;
+            none)  ;;
+            *)     echo "::error::cloud muss aws, azure oder none sein, nicht '$CLOUD'"; exit 1 ;;
+          esac
+          safe="$(printf '%s' "$STACK" | tr -c 'A-Za-z0-9._-' '-')"
+          echo "stack=$STACK" >>"$GITHUB_OUTPUT"
+          echo "artifact-name=drift-${safe}" >>"$GITHUB_OUTPUT"
+
+      - name: Repo auschecken
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: drift-guard auschecken
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.tool-repository }}
+          ref: ${{ inputs.tool-ref }}
+          path: .drift-guard
+          persist-credentials: false
+
+      - name: Python einrichten
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Terraform einrichten
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ inputs.terraform-version }}
+          # Ohne Wrapper bleiben die Exit-Codes von -detailed-exitcode unverändert.
+          terraform_wrapper: false
+
+      - name: AWS-Login (OIDC)
+        if: inputs.cloud == 'aws'
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ inputs.aws-role-arn }}
+          aws-region: ${{ inputs.aws-region }}
+          role-session-name: drift-guard-${{ github.run_id }}
+
+      - name: Azure-Login (OIDC) vorbereiten
+        if: inputs.cloud == 'azure'
+        shell: bash
+        env:
+          AZ_CLIENT: ${{ inputs.azure-client-id }}
+          AZ_TENANT: ${{ inputs.azure-tenant-id }}
+          AZ_SUB: ${{ inputs.azure-subscription-id }}
+        # azurerm-Provider und azurerm-Backend holen sich das GitHub-OIDC-Token
+        # selbst, wenn ARM_USE_OIDC gesetzt ist. Kein Client-Secret nötig.
+        run: |
+          {
+            echo "ARM_USE_OIDC=true"
+            echo "ARM_CLIENT_ID=$AZ_CLIENT"
+            echo "ARM_TENANT_ID=$AZ_TENANT"
+            echo "ARM_SUBSCRIPTION_ID=$AZ_SUB"
+          } >>"$GITHUB_ENV"
+
+      - name: Refresh-only-Plan
+        id: plan
+        shell: bash
+        env:
+          WORKDIR: ${{ inputs.working-directory }}
+          BACKEND_CONFIG_FILE: ${{ inputs.backend-config-file }}
+          VAR_FILE: ${{ inputs.var-file }}
+          OUT_DIR: ${{ runner.temp }}/drift-out
+        run: .drift-guard/scripts/detect-drift.sh "$WORKDIR"
+
+      - name: Drift einstufen und Issue pflegen
+        id: classify
+        if: hashFiles('.drift-guard/.github/actions/classify/action.yml') != ''
+        uses: ./.drift-guard/.github/actions/classify
+        with:
+          plan-json: ${{ steps.plan.outputs.plan-json }}
+          stack-name: ${{ steps.meta.outputs.stack }}
+          github-issue: ${{ inputs.create-issue }}
+          # Refresh-only-Plan: Drift steht in resource_drift, nicht in resource_changes.
+          source: drift
+          output: ${{ runner.temp }}/drift-out/drift-report.json
+
+      - name: Zusammenfassung
+        if: always() && steps.plan.outcome != 'skipped'
+        shell: bash
+        env:
+          STACK: ${{ steps.meta.outputs.stack }}
+          DRIFT: ${{ steps.plan.outputs.drift-detected }}
+          COUNT: ${{ steps.plan.outputs.drift-count }}
+          SEVERITY: ${{ steps.classify.outputs.max-severity || 'unknown' }}
+          ADDR_FILE: ${{ runner.temp }}/drift-out/drift-addresses.txt
+        run: |
+          {
+            echo "## Drift-Check: \`$STACK\`"
+            echo
+            if [[ "$DRIFT" == "true" ]]; then
+              echo "**Drift gefunden:** $COUNT Ressource(n), höchster Schweregrad: \`$SEVERITY\`"
+              echo
+              # shellcheck disable=SC2016  # Backticks sind Markdown, keine Expansion.
+              sed 's/^/- `/; s/$/`/' "$ADDR_FILE"
+            elif [[ "$DRIFT" == "false" ]]; then
+              echo "Kein Drift. Die Infrastruktur entspricht dem State."
+            else
+              echo "Plan ist fehlgeschlagen. Details im Log."
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Artefakte hochladen
+        if: always() && inputs.upload-artifacts && steps.plan.outputs.plan-exitcode != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.meta.outputs.artifact-name }}
+          path: ${{ runner.temp }}/drift-out/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Bei Drift fehlschlagen
+        if: inputs.fail-on-drift && steps.plan.outputs.drift-detected == 'true'
+        shell: bash
+        run: |
+          echo "::error::Drift gefunden (fail-on-drift ist aktiv)."
+          exit 1

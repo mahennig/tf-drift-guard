@@ -1,0 +1,5 @@
+# Kopieren nach backend.hcl und anpassen. Wird per `terraform init -backend-config=backend.hcl` geladen.
+bucket       = "my-tfstate-bucket"
+key          = "drift-guard/example-aws.tfstate"
+region       = "eu-central-1"
+use_lockfile = true
