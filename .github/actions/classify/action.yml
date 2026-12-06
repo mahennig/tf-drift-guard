@@ -1,0 +1,67 @@
+name: tf-drift-guard classify
+description: >-
+  Stuft einen Terraform/OpenTofu-Plan (terraform show -json) nach Schweregrad ein,
+  schreibt einen JSON-Report und pflegt optional ein GitHub-Issue pro Stack.
+
+inputs:
+  plan-json:
+    description: Pfad zur Ausgabe von `terraform show -json <planfile>`.
+    required: true
+  stack-name:
+    description: Eindeutiger Name des Stacks, z. B. aws/prod-network. Schlüssel für das Issue.
+    required: true
+  github-issue:
+    description: "true: Issue des Stacks anlegen, aktualisieren oder schließen."
+    required: false
+    default: "false"
+  output:
+    description: Pfad für den JSON-Report.
+    required: false
+    default: drift-report.json
+  source:
+    description: "changes (resource_changes), drift (resource_drift, für -refresh-only) oder both."
+    required: false
+    default: changes
+  fail-on:
+    description: "Optional: low, medium oder high. Step schlägt fehl, wenn max_severity diese Stufe erreicht."
+    required: false
+    default: ""
+  github-token:
+    description: Token mit issues:write. Nur nötig bei github-issue=true.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  drift-detected:
+    description: "true oder false"
+    value: ${{ steps.classify.outputs.drift-detected }}
+  max-severity:
+    description: "none, low, medium oder high"
+    value: ${{ steps.classify.outputs.max-severity }}
+  report-path:
+    description: Pfad zum JSON-Report
+    value: ${{ steps.classify.outputs.report-path }}
+  issue-number:
+    description: Nummer des Stack-Issues (leer, wenn keins)
+    value: ${{ steps.classify.outputs.issue-number }}
+
+runs:
+  using: composite
+  steps:
+    - id: classify
+      shell: bash
+      env:
+        # Paket liegt drei Ebenen über der Action: <repo>/.github/actions/classify
+        PYTHONPATH: ${{ github.action_path }}/../../..
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        DG_PLAN: ${{ inputs.plan-json }}
+        DG_STACK: ${{ inputs.stack-name }}
+        DG_OUTPUT: ${{ inputs.output }}
+        DG_SOURCE: ${{ inputs.source }}
+        DG_ISSUE: ${{ inputs.github-issue }}
+        DG_FAIL_ON: ${{ inputs.fail-on }}
+      run: |
+        args=(classify --plan "$DG_PLAN" --stack "$DG_STACK" --output "$DG_OUTPUT" --source "$DG_SOURCE")
+        if [ "$DG_ISSUE" = "true" ]; then args+=(--github-issue); fi
+        if [ -n "$DG_FAIL_ON" ]; then args+=(--fail-on "$DG_FAIL_ON"); fi
+        python3 -m drift_guard "${args[@]}"
