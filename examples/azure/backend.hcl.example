@@ -1,0 +1,7 @@
+# Kopieren nach backend.hcl und anpassen. Wird per `terraform init -backend-config=backend.hcl` geladen.
+resource_group_name  = "rg-tfstate"
+storage_account_name = "sttfstate123"
+container_name       = "tfstate"
+key                  = "drift-guard/example-azure.tfstate"
+use_oidc             = true
+use_azuread_auth     = true

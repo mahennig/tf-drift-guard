@@ -1,0 +1,58 @@
+name: drift-schedule
+
+# Beispiel-Aufrufer: prüft die Beispiel-Stacks dieses Repos täglich auf Drift.
+# Läuft nur, wenn die Repository-Variablen gesetzt sind (Settings > Secrets and
+# variables > Actions > Variables). Es sind IDs, keine Secrets:
+#   AWS:   DRIFT_AWS_ROLE_ARN, DRIFT_AWS_REGION
+#   Azure: DRIFT_AZURE_CLIENT_ID, DRIFT_AZURE_TENANT_ID, DRIFT_AZURE_SUBSCRIPTION_ID
+# Die Backend-Konfiguration muss je Stack als backend.hcl committet sein
+# (Vorlage: backend.hcl.example). Ohne die Datei schlägt `terraform init` fehl.
+
+on:
+  schedule:
+    # Täglich 05:17 UTC. Ungerade Minute, weil volle Stunden auf GitHub überlastet sind.
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: drift-schedule
+  cancel-in-progress: false
+
+jobs:
+  aws:
+    if: vars.DRIFT_AWS_ROLE_ARN != ''
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+    uses: ./.github/workflows/drift-detect.yml
+    with:
+      working-directory: examples/aws
+      stack-name: example-aws
+      cloud: aws
+      aws-role-arn: ${{ vars.DRIFT_AWS_ROLE_ARN }}
+      aws-region: ${{ vars.DRIFT_AWS_REGION || 'eu-central-1' }}
+      backend-config-file: backend.hcl
+      tool-repository: ${{ github.repository }}
+      tool-ref: ${{ github.sha }}
+
+  azure:
+    if: vars.DRIFT_AZURE_CLIENT_ID != ''
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+    uses: ./.github/workflows/drift-detect.yml
+    with:
+      working-directory: examples/azure
+      stack-name: example-azure
+      cloud: azure
+      azure-client-id: ${{ vars.DRIFT_AZURE_CLIENT_ID }}
+      azure-tenant-id: ${{ vars.DRIFT_AZURE_TENANT_ID }}
+      azure-subscription-id: ${{ vars.DRIFT_AZURE_SUBSCRIPTION_ID }}
+      backend-config-file: backend.hcl
+      tool-repository: ${{ github.repository }}
+      tool-ref: ${{ github.sha }}

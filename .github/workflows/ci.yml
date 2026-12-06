@@ -1,0 +1,93 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint (Terraform, Workflows, Shell)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "~1.17.0"
+          terraform_wrapper: false
+      - name: terraform fmt
+        run: terraform fmt -recursive -check -diff
+      - name: terraform validate
+        run: |
+          for dir in examples/aws examples/azure; do
+            echo "::group::$dir"
+            terraform -chdir="$dir" init -backend=false -input=false -no-color
+            terraform -chdir="$dir" validate -no-color
+            echo "::endgroup::"
+          done
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Linter installieren
+        run: pip install actionlint-py shellcheck-py
+      - name: shellcheck
+        run: shellcheck scripts/*.sh tests/e2e/*/run.sh
+      - name: actionlint
+        run: actionlint -color
+
+  unit:
+    name: Unit-Tests (ohne Cloud)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: unittest
+        run: |
+          if [ -d tests ] && find tests -name 'test_*.py' -not -path 'tests/e2e/*' | grep -q .; then
+            python -m unittest discover -s tests -t . -v
+          else
+            echo "Noch keine Unit-Tests vorhanden."
+          fi
+
+  e2e-aws-moto:
+    name: E2E AWS gegen Moto (ohne Cloud)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "~1.17.0"
+          terraform_wrapper: false
+      - name: Moto installieren
+        run: pip install -r tests/e2e/aws-moto/requirements.txt
+      - name: Drift-Szenario
+        env:
+          E2E_ARTIFACT_DIR: ${{ runner.temp }}/e2e
+        run: tests/e2e/aws-moto/run.sh
+      - name: Plan-JSON hochladen
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-aws-moto-plan
+          path: ${{ runner.temp }}/e2e/
+          if-no-files-found: ignore
