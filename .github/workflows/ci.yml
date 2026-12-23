@@ -55,13 +55,10 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
+      - name: PyYAML installieren (nur für den Doku-Test)
+        run: pip install pyyaml
       - name: unittest
-        run: |
-          if [ -d tests ] && find tests -name 'test_*.py' -not -path 'tests/e2e/*' | grep -q .; then
-            python -m unittest discover -s tests -t . -v
-          else
-            echo "Noch keine Unit-Tests vorhanden."
-          fi
+        run: python -m unittest discover -s tests -t . -v
 
   e2e-aws-moto:
     name: E2E AWS gegen Moto (ohne Cloud)

@@ -63,41 +63,85 @@ Als **manuell** im PR-Text markiert (Checkliste):
 
 ## Einbindung
 
+Im Repo mit dem Terraform-Code. Beide Workflows laden das `drift_guard`-Paket selbst
+(`tool-repository`, `tool-ref`), im aufrufenden Repo muss nichts installiert sein.
+
 ```yaml
+name: drift
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
 jobs:
   detect:
-    uses: ./.github/workflows/drift-detect.yml
-    with: { stack: prod-aws, workdir: infra/aws }
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+    uses: mahennig/tf-drift-guard/.github/workflows/drift-detect.yml@main
+    with:
+      working-directory: infra/aws
+      stack-name: prod-aws
+      cloud: aws
+      aws-role-arn: ${{ vars.DRIFT_AWS_ROLE_ARN }}
+      backend-config-file: backend.hcl
+
   remediate:
     needs: detect
     if: needs.detect.outputs.drift-detected == 'true'
-    uses: ./.github/workflows/drift-remediate.yml
+    permissions:
+      contents: write
+      id-token: write
+      pull-requests: write
+    uses: mahennig/tf-drift-guard/.github/workflows/drift-remediate.yml@main
     with:
       stack: prod-aws
       workdir: infra/aws
       artifact-name: ${{ needs.detect.outputs.artifact-name }}
       cloud: aws
-      aws-role-arn: arn:aws:iam::123456789012:role/drift-guard
+      aws-role-arn: ${{ vars.DRIFT_AWS_ROLE_ARN }}
+      backend-config-file: backend.hcl
 ```
 
 Apply nach Merge, eine Datei pro Stack:
 
 ```yaml
+name: drift-apply-prod-aws
 on:
   push:
     branches: [main]
     paths: [".drift-guard/revert/prod-aws.json"]
 jobs:
   apply:
-    uses: ./.github/workflows/drift-revert-apply.yml
-    with: { stack: prod-aws, workdir: infra/aws, cloud: aws, aws-role-arn: "..." }
+    permissions:
+      contents: read
+      id-token: write
+    uses: mahennig/tf-drift-guard/.github/workflows/drift-revert-apply.yml@main
+    with:
+      stack: prod-aws
+      workdir: infra/aws
+      cloud: aws
+      aws-role-arn: ${{ vars.DRIFT_AWS_APPLY_ROLE_ARN }}
+      backend-config-file: backend.hcl
 ```
 
-Azure: `cloud: azure` plus `azure-client-id`, `azure-tenant-id`, `azure-subscription-id`
-(OIDC über `ARM_USE_OIDC`).
+Worauf es ankommt:
 
-Rechte: `contents: write`, `pull-requests: write`, `id-token: write`. In den Repo-Settings
-muss "Allow GitHub Actions to create and approve pull requests" aktiv sein.
+- `stack-name` und `working-directory` (detect) heißen in den beiden anderen Workflows
+  `stack` und `workdir`. Die Werte müssen gleich sein.
+- `backend-config-file`, `var-file` und `terraform-version` in allen drei Workflows gleich setzen,
+  sonst plant die Remediation gegen einen anderen Stand als die Erkennung.
+- Azure: `cloud: azure` plus `azure-client-id`, `azure-tenant-id`, `azure-subscription-id`
+  (OIDC über `ARM_USE_OIDC`).
+- **Rollen trennen:** Erkennung und PR-Vorschau brauchen nur Lesezugriff. Schreibrechte braucht die
+  Rolle in `drift-revert-apply.yml`, bei Auto-Apply auch die in `drift-remediate.yml`.
+- **OIDC-Subject beim Apply:** Der Job läuft im Environment `drift-remediation`. Der `sub`-Claim ist
+  deshalb `repo:OWNER/REPO:environment:drift-remediation`, die Trust Policy der Apply-Rolle muss
+  genau diesen Wert erlauben (siehe [oidc-setup.md](oidc-setup.md)).
+- In den Repo-Settings muss "Allow GitHub Actions to create and approve pull requests" aktiv sein.
+- `upload-artifacts` muss an bleiben, die Remediation liest den Plan aus dem Artefakt. Plan-Dateien
+  enthalten Klartextwerte, Self-Healing gehört daher nur in private Repos.
 
 ## CLI
 
@@ -109,6 +153,9 @@ python -m drift_guard.remediation targets   (--marker M | --decision decision.js
 ```
 
 ## Tests ohne Cloud
+
+`tests/e2e/aws-moto/run.sh` spielt den Revert gegen Moto komplett durch: Marker, gezielter Plan,
+`verify`, Apply und ein letzter Check ohne Drift.
 
 `python -m unittest discover -s tests -t .` nutzt synthetische `terraform show -json`-Fixtures
 für AWS und Azure unter `tests/remediation/fixtures/`. Kein Cloud-Zugang, kein Terraform nötig.
@@ -128,6 +175,6 @@ für AWS und Azure unter `tests/remediation/fixtures/`. Kein Cloud-Zugang, kein 
 - **A5** Artefakt aus `drift-detect.yml`: `drift-<stack>` mit `plan.json` und
   `drift-report.json`. Den Namen am besten über `needs.detect.outputs.artifact-name`
   durchreichen. Fehlt `drift-report.json`, gilt jeder Drift als `high` (nie Auto-Apply).
-- **A6** PRs erstellt `peter-evans/create-pull-request@v7`, ein Branch pro Stack und
+- **A6** PRs erstellt `peter-evans/create-pull-request@v8`, ein Branch pro Stack und
   Modus (`drift-guard/<mode>/<stack>`); neue Läufe aktualisieren den offenen PR.
 - **A7** Accept-Edits nur im Root-Modul (`<workdir>/*.tf`).

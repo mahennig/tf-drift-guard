@@ -5,6 +5,9 @@
 #   2. Drift-Prüfung -> erwartet: kein Drift
 #   3. Drift außerhalb von Terraform erzeugen (mutate.py)
 #   4. Drift-Prüfung -> erwartet: genau die drei manipulierten Ressourcen
+#   5. Einstufung -> erwartet: high
+#   6. Revert wie im Workflow: Marker, gezielter Plan, verify, Apply
+#   7. Drift-Prüfung -> erwartet: kein Drift mehr
 #
 # Voraussetzungen: terraform, jq, python3 mit `moto[server]` und `boto3`.
 # Startet Moto selbst, außer MOTO_URL zeigt auf einen laufenden Server.
@@ -97,5 +100,38 @@ if [[ -f "$repo_root/drift_guard/__main__.py" ]]; then
   [[ -n "${E2E_ARTIFACT_DIR:-}" ]] && cp "$work/drift/drift-report.json" "$E2E_ARTIFACT_DIR/aws-moto-drift-report.json"
 fi
 
-echo "OK: Drift erkannt in:"
+echo "== 6. Revert"
+export PYTHONPATH="$repo_root"
+heal="$work/heal"
+remediation() { "$python" -m drift_guard.remediation "$@"; }
+drift_args=(--plan "$work/drift/plan.json" --report "$work/drift/drift-report.json"
+  --stack e2e/aws-moto --config "$work/none.json" --out-dir "$heal")
+targeted_plan() { # <targets.txt> <plan.json>
+  local targets
+  mapfile -t targets <"$1"
+  (cd "$stack" && terraform plan -input=false -no-color -out="$work/revert.tfplan" "${targets[@]}" >/dev/null \
+    && terraform show -json "$work/revert.tfplan" >"$2")
+}
+
+remediation decide "${drift_args[@]}" >/dev/null
+[[ "$(jq -r .action "$heal/decision.json")" == "revert_pr" ]] || fail "revert_pr erwartet"
+targeted_plan "$heal/targets.txt" "$heal/apply-plan.json"
+remediation remediate "${drift_args[@]}" --repo-root "$work" --workdir stack --apply-plan "$heal/apply-plan.json"
+marker="$work/.drift-guard/revert/e2e_aws-moto.json"
+[[ -f "$marker" ]] || fail "Revert-Marker fehlt"
+
+# Ab hier das, was drift-revert-apply.yml nach dem Merge macht.
+remediation targets --marker "$marker" >"$work/targets.txt"
+targeted_plan "$work/targets.txt" "$work/revert-plan.json"
+remediation verify --plan "$work/revert-plan.json" --marker "$marker" --config "$work/none.json"
+(cd "$stack" && terraform apply -input=false -no-color "$work/revert.tfplan" >/dev/null)
+
+echo "== 7. Drift-Prüfung nach dem Revert"
+gh_out="$work/gh_output_healed"
+: >"$gh_out"
+SKIP_INIT=true OUT_DIR="$work/healed" GITHUB_OUTPUT="$gh_out" \
+  "$repo_root/scripts/detect-drift.sh" "$stack"
+grep -qx 'drift-detected=false' "$gh_out" || fail "Drift nach dem Revert noch vorhanden"
+
+echo "OK: Drift erkannt und zurückgesetzt in:"
 sed 's/^/  - /' "$work/drift/drift-addresses.txt"

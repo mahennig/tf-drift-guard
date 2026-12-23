@@ -3,8 +3,14 @@
 #   remediate:
 #     needs: detect
 #     if: needs.detect.outputs.drift-detected == 'true'
-#     uses: ./.github/workflows/drift-remediate.yml
-#     with: { stack: prod-aws, workdir: infra/aws, cloud: aws, aws-role-arn: ..., aws-region: eu-central-1 }
+#     permissions: { contents: write, pull-requests: write, id-token: write }
+#     uses: mahennig/tf-drift-guard/.github/workflows/drift-remediate.yml@main
+#     with:
+#       stack: prod-aws
+#       workdir: infra/aws
+#       artifact-name: ${{ needs.detect.outputs.artifact-name }}
+#       cloud: aws
+#       aws-role-arn: ...
 #
 # Mode and auto-apply opt-in come from .drift-guard.json (see docs/self-healing.md).
 name: drift-remediate
@@ -17,12 +23,16 @@ on:
       cloud: { type: string, required: true, description: aws or azure }
       artifact-name: { type: string, default: "", description: "Artifact of drift-detect.yml with plan.json and drift-report.json (default: drift-<stack>)" }
       config: { type: string, default: .drift-guard.json }
-      terraform-version: { type: string, default: "1.9.8" }
+      backend-config-file: { type: string, default: "", description: "File for terraform init -backend-config, relative to workdir" }
+      var-file: { type: string, default: "", description: "File for terraform plan -var-file, relative to workdir" }
+      terraform-version: { type: string, default: "~1.17.0", description: Use the same version as drift-detect.yml }
       aws-role-arn: { type: string, default: "" }
       aws-region: { type: string, default: "eu-central-1" }
       azure-client-id: { type: string, default: "" }
       azure-tenant-id: { type: string, default: "" }
       azure-subscription-id: { type: string, default: "" }
+      tool-repository: { type: string, default: mahennig/tf-drift-guard, description: Repository the drift_guard package is loaded from }
+      tool-ref: { type: string, default: main, description: "Branch, tag or SHA of drift-guard. Pin a tag or SHA for production." }
     outputs:
       action:
         value: ${{ jobs.remediate.outputs.action }}
@@ -42,24 +52,41 @@ jobs:
       action: ${{ steps.decide.outputs.action }}
       pr-url: ${{ steps.pr.outputs.pull-request-url }}
     env:
-      PYTHONPATH: ${{ github.workspace }}
       ARM_USE_OIDC: ${{ inputs.cloud == 'azure' && 'true' || '' }}
       ARM_CLIENT_ID: ${{ inputs.azure-client-id }}
       ARM_TENANT_ID: ${{ inputs.azure-tenant-id }}
       ARM_SUBSCRIPTION_ID: ${{ inputs.azure-subscription-id }}
       TF_IN_AUTOMATION: "1"
+      STACK: ${{ inputs.stack }}
+      WORKDIR: ${{ inputs.workdir }}
+      CONFIG: ${{ inputs.config }}
+      BACKEND_CONFIG_FILE: ${{ inputs.backend-config-file }}
+      VAR_FILE: ${{ inputs.var-file }}
     steps:
-      - run: echo "OUT=$RUNNER_TEMP/drift-guard-out" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - run: |
+          {
+            echo "OUT=$RUNNER_TEMP/drift-guard-out"
+            echo "PYTHONPATH=$RUNNER_TEMP/drift-guard-tool"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@v7
+      # The tool lives outside the workspace afterwards, so it never ends up in a commit
+      # and does not collide with .drift-guard/revert in the caller's repository.
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.tool-repository }}
+          ref: ${{ inputs.tool-ref }}
+          path: .drift-guard-tool
+          persist-credentials: false
+      - run: mv .drift-guard-tool "$RUNNER_TEMP/drift-guard-tool"
+      - uses: actions/setup-python@v7
         with: { python-version: "3.11" }
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@v4
         with: { terraform_version: "${{ inputs.terraform-version }}", terraform_wrapper: false }
       - if: inputs.cloud == 'aws'
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with: { role-to-assume: "${{ inputs.aws-role-arn }}", aws-region: "${{ inputs.aws-region }}" }
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.artifact-name != '' && inputs.artifact-name || format('drift-{0}', inputs.stack) }}
           path: ${{ runner.temp }}/drift
@@ -68,16 +95,20 @@ jobs:
         run: |
           python -m drift_guard.remediation decide \
             --plan "$RUNNER_TEMP/drift/plan.json" --report "$RUNNER_TEMP/drift/drift-report.json" \
-            --stack "${{ inputs.stack }}" --config "${{ inputs.config }}" --out-dir "$OUT"
+            --stack "$STACK" --config "$CONFIG" --out-dir "$OUT"
 
       # Targeted plan for auto-apply and for the revert PR preview.
       - id: tplan
         if: steps.decide.outputs.action == 'auto_apply' || steps.decide.outputs.action == 'revert_pr'
         working-directory: ${{ inputs.workdir }}
         run: |
-          terraform init -input=false
+          init_args=(-input=false)
+          [ -n "$BACKEND_CONFIG_FILE" ] && init_args+=("-backend-config=$BACKEND_CONFIG_FILE")
+          terraform init "${init_args[@]}"
+          plan_args=(-input=false -lock-timeout=5m)
+          [ -n "$VAR_FILE" ] && plan_args+=("-var-file=$VAR_FILE")
           mapfile -t TARGETS < "$OUT/targets.txt"
-          terraform plan -input=false -lock-timeout=5m -out=remediate.tfplan "${TARGETS[@]}"
+          terraform plan "${plan_args[@]}" -out=remediate.tfplan "${TARGETS[@]}"
           terraform show -json remediate.tfplan > "$OUT/apply-plan.json"
 
       - name: Auto-apply (low severity, opt-in)
@@ -85,9 +116,9 @@ jobs:
         working-directory: ${{ inputs.workdir }}
         run: |
           python -m drift_guard.remediation verify --plan "$OUT/apply-plan.json" --decision "$OUT/decision.json" \
-            --config "$GITHUB_WORKSPACE/${{ inputs.config }}"
+            --config "$GITHUB_WORKSPACE/$CONFIG"
           terraform apply -input=false -lock-timeout=5m remediate.tfplan
-          echo "### Auto-applied low-severity drift in \`${{ inputs.stack }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Auto-applied low-severity drift in \`$STACK\`" >> "$GITHUB_STEP_SUMMARY"
 
       - id: remediate
         if: steps.decide.outputs.action == 'revert_pr' || steps.decide.outputs.action == 'accept_pr'
@@ -96,17 +127,19 @@ jobs:
           [ -f "$OUT/apply-plan.json" ] && APPLY_PLAN=(--apply-plan "$OUT/apply-plan.json")
           python -m drift_guard.remediation remediate \
             --plan "$RUNNER_TEMP/drift/plan.json" --report "$RUNNER_TEMP/drift/drift-report.json" \
-            --stack "${{ inputs.stack }}" --config "${{ inputs.config }}" --out-dir "$OUT" \
-            --workdir "${{ inputs.workdir }}" --repo-root . "${APPLY_PLAN[@]}" \
+            --stack "$STACK" --config "$CONFIG" --out-dir "$OUT" \
+            --workdir "$WORKDIR" --repo-root . "${APPLY_PLAN[@]}" \
             --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          rm -f "${{ inputs.workdir }}/remediate.tfplan"
+          rm -f "$WORKDIR/remediate.tfplan"
+          # Also visible when no PR is created, e.g. accept mode with manual follow-ups only.
+          cat "$OUT/pr-body.md" >> "$GITHUB_STEP_SUMMARY"
 
       - if: steps.decide.outputs.action == 'accept_pr'
-        run: terraform fmt "${{ inputs.workdir }}"
+        run: terraform fmt "$WORKDIR"
 
       - id: pr
         if: steps.remediate.outputs.has-changes == 'true'
-        uses: peter-evans/create-pull-request@v7
+        uses: peter-evans/create-pull-request@v8
         with:
           branch: ${{ steps.remediate.outputs.branch }}
           title: "drift(${{ inputs.stack }}): ${{ steps.decide.outputs.action == 'accept_pr' && 'accept real infrastructure into code' || 'revert infrastructure to code state' }}"
