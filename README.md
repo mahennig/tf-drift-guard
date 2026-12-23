@@ -70,13 +70,13 @@ flowchart LR
 
 | Baustein | Ort | Stand |
 |---|---|---|
-| Reusable Workflow | `.github/workflows/drift-detect.yml` | dieser PR |
-| Plan + Drift-Auswertung | `scripts/detect-drift.sh` | dieser PR |
-| Beispiel-Stacks | `examples/aws`, `examples/azure` | dieser PR |
-| Cron-Beispiel | `.github/workflows/drift-schedule.yml` | dieser PR |
-| Tests ohne Cloud | `tests/e2e/aws-moto` | dieser PR |
-| Einstufung, Report, Issues | `drift_guard/`, `.github/actions/classify` | PR #3, siehe `docs/severity.md` |
-| Self-Healing | `drift_guard/remediation/`, `drift-remediate.yml` | PR #2, siehe `docs/self-healing.md` |
+| Reusable Workflow | `.github/workflows/drift-detect.yml` | fertig |
+| Plan + Drift-Auswertung | `scripts/detect-drift.sh` | fertig |
+| Beispiel-Stacks | `examples/aws`, `examples/azure` | fertig |
+| Cron-Beispiel | `.github/workflows/drift-schedule.yml` | fertig |
+| Tests ohne Cloud | `tests/e2e/aws-moto` | fertig |
+| Einstufung, Report, Issues | `drift_guard/`, `.github/actions/classify` | fertig, siehe `docs/severity.md` |
+| Self-Healing | `drift_guard/remediation/`, `drift-remediate.yml`, `drift-revert-apply.yml` | fertig, siehe `docs/self-healing.md` |
 
 Ohne die Einstufung läuft der Workflow trotzdem: Er meldet Drift dann ohne Schweregrad
 (`max-severity: unknown`) und legt kein Issue an.
@@ -126,6 +126,7 @@ jobs:
 ```
 
 OIDC einrichten: [docs/oidc-setup.md](docs/oidc-setup.md).
+Drift automatisch per PR zurücksetzen oder übernehmen: [docs/self-healing.md](docs/self-healing.md).
 
 Viele Stacks: einen Job pro Stack, oder eine Matrix über eine Liste von Verzeichnissen.
 
@@ -168,6 +169,8 @@ Der Test:
 3. ändert per boto3 Tags, Public-Access-Block und einen SSM-Parameter, wie ein Mensch in der Konsole
 4. prüft, dass genau diese drei Ressourcen als Drift erkannt werden
 5. stuft sie ein und erwartet `high` (Public-Access-Block), `medium` (SSM), `low` (Tags)
+6. setzt den Drift zurück, mit denselben Befehlen wie `drift-remediate.yml` und `drift-revert-apply.yml`
+7. prüft, dass danach kein Drift mehr gemeldet wird
 
 Er nutzt dasselbe `scripts/detect-drift.sh` wie der Workflow, testet also den echten Pfad.
 
@@ -183,13 +186,16 @@ CI (`.github/workflows/ci.yml`) führt bei jedem PR aus: `terraform fmt`, `terra
 ```
 .github/workflows/
   drift-detect.yml     reusable Workflow (das Produkt)
+  drift-remediate.yml  Self-Healing: Revert- oder Accept-PR
+  drift-revert-apply.yml  Apply nach dem Merge eines Revert-PRs
   drift-schedule.yml   Cron-Beispiel für die Beispiel-Stacks
   ci.yml               Tests ohne Cloud
 scripts/detect-drift.sh
 examples/aws/          S3-Bucket, Public-Access-Block, SSM-Parameter
 examples/azure/        Resource Group, Storage Account, NSG
 tests/e2e/aws-moto/    E2E-Test gegen Moto
-docs/oidc-setup.md
+drift_guard/           Einstufung, Issues, Remediation (Python, nur Standardbibliothek)
+docs/                  OIDC, Schweregrade, Report-Format, Self-Healing
 ```
 
 ## Annahmen
@@ -220,3 +226,7 @@ Bewusst getroffen, bitte prüfen:
 - Attribute, die der Provider nicht liest oder die per `ignore_changes` ausgeblendet sind,
   bleiben unsichtbar.
 - Ein Check pro Stack braucht Lesezugriff auf alle Ressourcen des Stacks.
+
+## Lizenz
+
+[Apache License 2.0](LICENSE)
