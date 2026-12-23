@@ -8,7 +8,8 @@
 #       paths: [".drift-guard/revert/prod-aws.json"]
 #   jobs:
 #     apply:
-#       uses: ./.github/workflows/drift-revert-apply.yml
+#       permissions: { contents: read, id-token: write }
+#       uses: mahennig/tf-drift-guard/.github/workflows/drift-revert-apply.yml@main
 #       with: { stack: prod-aws, workdir: infra/aws, cloud: aws, aws-role-arn: ..., aws-region: eu-central-1 }
 name: drift-revert-apply
 
@@ -20,12 +21,16 @@ on:
       cloud: { type: string, required: true }
       config: { type: string, default: .drift-guard.json }
       environment: { type: string, default: drift-remediation, description: "GitHub environment, add required reviewers for a second approval" }
-      terraform-version: { type: string, default: "1.9.8" }
+      backend-config-file: { type: string, default: "", description: "File for terraform init -backend-config, relative to workdir" }
+      var-file: { type: string, default: "", description: "File for terraform plan -var-file, relative to workdir" }
+      terraform-version: { type: string, default: "~1.17.0", description: Use the same version as drift-detect.yml }
       aws-role-arn: { type: string, default: "" }
       aws-region: { type: string, default: "eu-central-1" }
       azure-client-id: { type: string, default: "" }
       azure-tenant-id: { type: string, default: "" }
       azure-subscription-id: { type: string, default: "" }
+      tool-repository: { type: string, default: mahennig/tf-drift-guard, description: Repository the drift_guard package is loaded from }
+      tool-ref: { type: string, default: main, description: "Branch, tag or SHA of drift-guard. Pin a tag or SHA for production." }
 
 permissions:
   contents: read
@@ -42,35 +47,55 @@ jobs:
       ARM_TENANT_ID: ${{ inputs.azure-tenant-id }}
       ARM_SUBSCRIPTION_ID: ${{ inputs.azure-subscription-id }}
       TF_IN_AUTOMATION: "1"
-      PYTHONPATH: ${{ github.workspace }}
+      STACK: ${{ inputs.stack }}
+      WORKDIR: ${{ inputs.workdir }}
+      CONFIG: ${{ inputs.config }}
+      BACKEND_CONFIG_FILE: ${{ inputs.backend-config-file }}
+      VAR_FILE: ${{ inputs.var-file }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - run: echo "PYTHONPATH=$RUNNER_TEMP/drift-guard-tool" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      # The tool lives outside the workspace afterwards, so it never ends up in a commit
+      # and does not collide with .drift-guard/revert in the caller's repository.
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.tool-repository }}
+          ref: ${{ inputs.tool-ref }}
+          path: .drift-guard-tool
+          persist-credentials: false
+      - run: mv .drift-guard-tool "$RUNNER_TEMP/drift-guard-tool"
+      - uses: actions/setup-python@v7
         with: { python-version: "3.11" }
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@v4
         with: { terraform_version: "${{ inputs.terraform-version }}", terraform_wrapper: false }
       - if: inputs.cloud == 'aws'
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with: { role-to-assume: "${{ inputs.aws-role-arn }}", aws-region: "${{ inputs.aws-region }}" }
 
-      - id: marker
+      - name: Marker path
         run: |
-          STACK='${{ inputs.stack }}'
           SAFE=$(printf '%s' "$STACK" | tr -c 'A-Za-z0-9_-' '_')
-          echo "path=$GITHUB_WORKSPACE/.drift-guard/revert/$SAFE.json" >> "$GITHUB_OUTPUT"
+          echo "MARKER=$GITHUB_WORKSPACE/.drift-guard/revert/$SAFE.json" >> "$GITHUB_ENV"
 
       - name: Targeted plan
         working-directory: ${{ inputs.workdir }}
         run: |
-          terraform init -input=false
-          mapfile -t TARGETS < <(python -m drift_guard.remediation targets --marker "${{ steps.marker.outputs.path }}")
-          terraform plan -input=false -lock-timeout=5m -out=revert.tfplan "${TARGETS[@]}"
+          init_args=(-input=false)
+          [ -n "$BACKEND_CONFIG_FILE" ] && init_args+=("-backend-config=$BACKEND_CONFIG_FILE")
+          terraform init "${init_args[@]}"
+          plan_args=(-input=false -lock-timeout=5m)
+          [ -n "$VAR_FILE" ] && plan_args+=("-var-file=$VAR_FILE")
+          # No process substitution: a failing command must stop the job, not yield an untargeted plan.
+          python -m drift_guard.remediation targets --marker "$MARKER" > "$RUNNER_TEMP/targets.txt"
+          mapfile -t TARGETS < "$RUNNER_TEMP/targets.txt"
+          terraform plan "${plan_args[@]}" -out=revert.tfplan "${TARGETS[@]}"
           terraform show -json revert.tfplan > "$RUNNER_TEMP/revert-plan.json"
 
       - id: verify
         run: |
           python -m drift_guard.remediation verify --plan "$RUNNER_TEMP/revert-plan.json" \
-            --marker "${{ steps.marker.outputs.path }}" --config "${{ inputs.config }}"
+            --marker "$MARKER" --config "$CONFIG"
 
       - name: Apply reviewed plan
         if: steps.verify.outputs.has-changes == 'true'

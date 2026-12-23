@@ -13,6 +13,7 @@ Platzhalter unten: `OWNER/REPO` ist das Repo, das den Workflow **aufruft**
 |---|---|
 | `schedule` und `workflow_dispatch` auf `main` | `repo:OWNER/REPO:ref:refs/heads/main` |
 | Job mit `environment: drift` | `repo:OWNER/REPO:environment:drift` |
+| `drift-revert-apply.yml` (Environment `drift-remediation`) | `repo:OWNER/REPO:environment:drift-remediation` |
 | Pull Request | `repo:OWNER/REPO:pull_request` (für Drift-Checks nicht nötig) |
 
 Annahme: Drift-Checks laufen nur per Cron oder manuell auf `main`. Deshalb vertrauen

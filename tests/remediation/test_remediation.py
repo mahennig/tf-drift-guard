@@ -222,6 +222,20 @@ class RevertTest(unittest.TestCase):
         self.assertEqual(revert.target_args(['a.b["x"]']), ['-target=a.b["x"]'])
         with self.assertRaises(ValueError):
             revert.target_args(["a.b; rm -rf /"])
+        for bad in ["-destroy", "a", "a.b\n-target=c.d", 'a.b["x"] -destroy', 'a.b["x\ny"]', 'a.b["x"', "a.b[x]", ""]:
+            with self.subTest(bad), self.assertRaises(ValueError):
+                revert.target_args([bad])
+
+    def test_target_args_accept_for_each_keys(self):
+        for good in [
+            'aws_security_group_rule.in["10.0.0.0/24"]',
+            'module.net["eu-central-1"].aws_subnet.a[0]',
+            'module.a.module.b.aws_iam_user.u["max@example.com"]',
+            'aws_ssm_parameter.p["/app/my key"]',
+            r'aws_x.y["with \"quotes\""]',
+        ]:
+            with self.subTest(good):
+                self.assertEqual(revert.target_args([good]), [f"-target={good}"])
 
 
 class CliTest(unittest.TestCase):

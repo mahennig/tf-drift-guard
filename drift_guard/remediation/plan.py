@@ -96,9 +96,14 @@ def planned_changes(plan: dict) -> list[PlannedChange]:
     return out
 
 
-_ADDR_SAFE = re.compile(r'^[A-Za-z0-9_.\-\[\]"]+$')
+# Resource address grammar: dotted identifiers, each optionally followed by a numeric or
+# quoted instance key. for_each keys may hold anything printable (CIDRs, paths, e-mail
+# addresses); quotes and backslashes must be escaped, as Terraform prints them.
+_IDENT = r"[A-Za-z_][A-Za-z0-9_-]*"
+_INDEX = r"""\[(?:\d+|"(?:[^"\\\x00-\x1f\x7f]|\\.)*")\]"""
+_ADDR_SAFE = re.compile(rf"{_IDENT}(?:{_INDEX})?(?:\.{_IDENT}(?:{_INDEX})?)+")
 
 
 def is_safe_address(address: str) -> bool:
-    """Guard before passing an address to `terraform -target=` in a shell."""
-    return bool(_ADDR_SAFE.match(address))
+    """Accept only real resource addresses before they become `-target=` arguments."""
+    return bool(_ADDR_SAFE.fullmatch(address))
